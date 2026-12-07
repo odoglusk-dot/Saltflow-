@@ -8122,11 +8122,15 @@ function goalCardHtml(exercise, history, bestE1RM, goal) {
 
 function liftHistoryRowHtml(lift, isLast) {
   if (liftHistoryEditingId !== lift.id) {
-    return `<div class="log-row"${isLast ? ' style="border-bottom:none;"' : ''}>
+    // The whole row is the tap target (not just the small "Edit" label) —
+    // easier to hit on mobile. The button stays as a visual affordance and
+    // a keyboard-focusable target; its own click just bubbles up to this
+    // same data-lift-edit handler, so there's only one listener to wire.
+    return `<div class="log-row" style="cursor:pointer;${isLast ? 'border-bottom:none;' : ''}" data-lift-edit="${lift.id}">
       <span class="muted">${fmtLiftDate(lift.date)}</span>
       <div class="btn-group">
         <span class="mono">${toDisplayWeight(lift.weight).value}${weightUnitLabel()} · ${repsDisplay(lift)}</span>
-        <button class="btn btn-sm btn-ghost" data-lift-edit="${lift.id}">Edit</button>
+        <button class="btn btn-sm btn-ghost">Edit</button>
       </div>
     </div>`;
   }
