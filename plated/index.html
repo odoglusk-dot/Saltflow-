@@ -657,6 +657,15 @@
   .goal-overview-row { padding: 0.5rem 0; border-bottom: 1px solid var(--border); cursor: pointer; }
   .goal-overview-row:last-child { border-bottom: none; }
 
+  /* ── Swipe-left-to-remove row (Today's Lift exercises) ───────────
+     .swipe-row is the overflow-hidden frame; .swipe-row-action sits
+     underneath, pinned to the right edge; .swipe-row-content is the
+     actual row content, dragged left over it via transform. */
+  .swipe-row { position: relative; overflow: hidden; }
+  .swipe-row-action { position: absolute; top: 0; right: 0; bottom: 0; width: 92px; border: none; background: var(--danger); color: #FFFFFF; font-size: 0.82rem; font-weight: 600; cursor: pointer; }
+  .swipe-row-content { position: relative; background: var(--surface); touch-action: pan-y; transition: transform 0.2s ease; }
+  .swipe-row-content.swiping { transition: none; }
+
   /* ── Lists ────────────────────────────────────────────────────── */
   .log-row { display: flex; align-items: center; justify-content: space-between; padding: 0.6rem 0; border-bottom: 1px solid var(--border); gap: 0.75rem; }
   .log-row:last-child { border-bottom: none; }
@@ -8885,13 +8894,22 @@ function todaysLiftModuleHtml(key, ctx) {
             const pct = Math.min(100, Math.round((allTimeBestE1RM / goal.target_weight) * 100));
             return `<div class="muted small">${toDisplayWeight(allTimeBestE1RM).value}/${toDisplayWeight(goal.target_weight).value} ${weightUnitLabel()} e1RM · ${pct}% to goal</div>`;
           })();
-          return `<div style="margin-top:0.75rem;padding-top:0.75rem;border-top:1px solid var(--border);">
-            <div class="row" style="justify-content:space-between;align-items:baseline;flex-wrap:wrap;">
-              <strong>${esc(exercise)}${isPR ? ' <span class="pill-soft">🏆 PR</span>' : ''}</strong>
-              <span class="muted small">${toDisplayWeight(volume, 0).value.toLocaleString()} ${weightUnitLabel()} volume · e1RM ~${toDisplayWeight(bestE1RMToday).value} ${weightUnitLabel()}</span>
+          // Swipe left to reveal "Remove" — removes every one of today's
+          // lift rows for this exercise (usually just one; the grouping
+          // above already handles an exercise logged as more than one row
+          // today). The frame (.swipe-row) carries the divider/spacing that
+          // used to live on this div itself, so revealing the action button
+          // never shifts that spacing.
+          return `<div class="swipe-row" style="margin-top:0.75rem;" data-swipe-row>
+            <button class="swipe-row-action" data-swipe-remove-exercise="${esc(exercise)}">Remove</button>
+            <div class="swipe-row-content" data-swipe-content style="padding-top:0.75rem;border-top:1px solid var(--border);">
+              <div class="row" style="justify-content:space-between;align-items:baseline;flex-wrap:wrap;">
+                <strong>${esc(exercise)}${isPR ? ' <span class="pill-soft">🏆 PR</span>' : ''}</strong>
+                <span class="muted small">${toDisplayWeight(volume, 0).value.toLocaleString()} ${weightUnitLabel()} volume · e1RM ~${toDisplayWeight(bestE1RMToday).value} ${weightUnitLabel()}</span>
+              </div>
+              ${goalLine}
+              ${sets.map((l, i) => liftHistoryRowHtml(l, i === sets.length - 1)).join('')}
             </div>
-            ${goalLine}
-            ${sets.map((l, i) => liftHistoryRowHtml(l, i === sets.length - 1)).join('')}
           </div>`;
         }).join('')}
         ${ctx.ended ? `<button class="btn btn-block" id="reopenSessionBtn" style="margin-top:0.75rem;">Reopen Session</button>` : endWorkoutButtonHtml()}
@@ -8934,6 +8952,104 @@ function wireTodaysLiftPanel(panel) {
     editingScreenKey === 'today_lift' ? exitEditMode() : openScreenCustomize('today_lift');
   });
   wireModuleGrid(panel, 'today_lift');
+}
+
+// ── Swipe-left-to-remove (Today's Lift exercise rows) ───────────────────
+// Pointer-based (touch + mouse, so it also works for a desktop drag) drag
+// on .swipe-row-content, clamped between 0 and -SWIPE_REVEAL_PX. Only one
+// row stays revealed at a time; starting a new drag, or tapping an
+// already-revealed row's content, closes whichever one was open.
+//
+// renderLiftLog rebuilds this panel's rows from scratch on every render,
+// so per-row listeners are attached fresh each time (and die with the old
+// nodes) - but a drag can cross a mouseup outside any row's own element,
+// so that one has to live on window. Installed ONCE at module load (never
+// inside wireSwipeRows, which runs on every render) and dispatches
+// through a single shared activeSwipeDrag, so repeated renders never pile
+// up duplicate window listeners.
+const SWIPE_REVEAL_PX = 92; // matches .swipe-row-action's width
+let openSwipeRow = null;
+let activeSwipeDrag = null; // { row, content, startX, startY, baseX, axis } | null
+
+function swipeClampX(x) { return Math.max(-SWIPE_REVEAL_PX, Math.min(0, x)); }
+
+function closeSwipeRow(row) {
+  const content = row.querySelector('[data-swipe-content]');
+  if (content) { content.classList.remove('swiping'); content.style.transform = 'translateX(0px)'; }
+  row.dataset.swipeOpen = '';
+  if (openSwipeRow === row) openSwipeRow = null;
+}
+
+function startSwipeDrag(row, content, x, y) {
+  if (openSwipeRow && openSwipeRow !== row) closeSwipeRow(openSwipeRow);
+  const baseX = row.dataset.swipeOpen === '1' ? -SWIPE_REVEAL_PX : 0;
+  content.classList.add('swiping');
+  activeSwipeDrag = { row, content, startX: x, startY: y, baseX, axis: null };
+}
+function moveSwipeDrag(x, y) {
+  const d = activeSwipeDrag;
+  if (!d) return;
+  const dx = x - d.startX, dy = y - d.startY;
+  if (d.axis === null) {
+    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+    d.axis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y';
+    if (d.axis === 'y') { activeSwipeDrag = null; return; } // a vertical drag is a page scroll, not a swipe
+  }
+  if (d.axis === 'x') d.content.style.transform = `translateX(${swipeClampX(d.baseX + dx)}px)`;
+}
+function endSwipeDrag(x) {
+  const d = activeSwipeDrag;
+  if (!d) return;
+  activeSwipeDrag = null;
+  d.content.classList.remove('swiping');
+  const endX = swipeClampX(d.baseX + (d.axis === 'x' ? x - d.startX : 0));
+  const open = endX < -SWIPE_REVEAL_PX / 2;
+  d.content.style.transform = `translateX(${open ? -SWIPE_REVEAL_PX : 0}px)`;
+  d.row.dataset.swipeOpen = open ? '1' : '';
+  openSwipeRow = open ? d.row : (openSwipeRow === d.row ? null : openSwipeRow);
+}
+window.addEventListener('mousemove', (e) => moveSwipeDrag(e.clientX, e.clientY));
+window.addEventListener('mouseup', (e) => endSwipeDrag(e.clientX));
+
+function wireSwipeRows(panel) {
+  // Any previously-open row's element is already gone after this render -
+  // never carry a reference, or a stuck mid-drag, into the fresh set.
+  openSwipeRow = null;
+  activeSwipeDrag = null;
+  $$('[data-swipe-row]', panel).forEach((row) => {
+    const content = row.querySelector('[data-swipe-content]');
+    const actionBtn = row.querySelector('[data-swipe-remove-exercise]');
+    if (!content || !actionBtn) return;
+
+    content.addEventListener('touchstart', (e) => startSwipeDrag(row, content, e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+    content.addEventListener('touchmove', (e) => moveSwipeDrag(e.touches[0].clientX, e.touches[0].clientY), { passive: true });
+    content.addEventListener('touchend', (e) => endSwipeDrag(e.changedTouches[0].clientX));
+    content.addEventListener('mousedown', (e) => { startSwipeDrag(row, content, e.clientX, e.clientY); e.preventDefault(); });
+
+    // A tap on the content while this row is already revealed just closes
+    // it, rather than letting the tap fall through to whatever's now
+    // under the finger (an Edit button that shifted left along with it).
+    content.addEventListener('click', (e) => {
+      if (row.dataset.swipeOpen === '1') { e.preventDefault(); e.stopPropagation(); closeSwipeRow(row); }
+    }, true);
+
+    actionBtn.addEventListener('click', () => { closeSwipeRow(row); removeExerciseFromToday(actionBtn.dataset.swipeRemoveExercise); });
+  });
+}
+
+// Deletes every one of today's lift rows for this exercise - same
+// supabase call + loadLifts()/renderAll() refresh as the per-set delete
+// flow above (wireTodaysLiftEditEvents), just scoped to the whole
+// exercise rather than one row.
+async function removeExerciseFromToday(exercise) {
+  const today = localDateStr();
+  const ids = state.lifts.filter((l) => l.exercise === exercise && l.date === today).map((l) => l.id);
+  if (!ids.length) return;
+  const { error } = await supabase.from('lifts').delete().in('id', ids);
+  if (error) { toast('Could not remove: ' + error.message); return; }
+  await loadLifts();
+  renderAll();
+  toast(`Removed ${exercise} from today.`);
 }
 
 // Generic edit/save/delete wiring for liftHistoryRowHtml() rows, searching
@@ -9313,6 +9429,7 @@ function renderLiftLog(panel) {
   if (cueDismiss) cueDismiss.addEventListener('click', () => { cueCardBanner = null; renderLiftsTab(); });
   wireCitationEvents(panel, renderLiftsTab);
   wireTodaysLiftEditEvents(panel);
+  wireSwipeRows(panel);
   wireTodaysLiftPanel(panel);
   wireSessionAnalysisEvents(panel);
   $('#openGlossaryBtn')?.addEventListener('click', () => { showExerciseGlossary = true; renderLiftsTab(); });
