@@ -10559,6 +10559,31 @@ function wireBlockBuilderStep2(panel) {
   });
 }
 
+// Exercise names the user has logged a lift under but that aren't in the
+// curated library — typed in via the Log-a-lift "+ Add ... as a new
+// exercise" flow. Shaped like a minimal library entry so they can flow
+// through the exact same blockManualAddEntry()/display path as a real
+// catalog exercise: "Custom" stands in for equipment, and movement_type/
+// muscle_map_key stay blank since there's nothing to infer them from.
+function customExerciseOptions() {
+  const known = new Set(state.exercises.map((e) => e.name));
+  return Array.from(new Set(state.lifts.map((l) => l.exercise)))
+    .filter((name) => !known.has(name))
+    .sort()
+    .map((name) => ({ name, equipment: 'Custom', movement_type: null, muscle_map_key: null, lengthened_bias: false }));
+}
+
+// The "Add an exercise" search box's full candidate pool: the curated
+// library plus the user's own custom-named lifts (see
+// customExerciseOptions() above) — unlike the muscle-targeted swap
+// picker (blockExercisePool()), this is a plain name search with no
+// tagging requirement, so a custom exercise belongs here.
+function blockAddExerciseCandidates(day, search) {
+  const q = search.trim().toLowerCase();
+  const pool = [...state.exercises, ...customExerciseOptions()];
+  return pool.filter((e) => !day.exercises.some((d) => d.name === e.name) && (!q || e.name.toLowerCase().includes(q)));
+}
+
 // Read-only list of candidate exercises for either picker (swap or add) —
 // the container carries data-block-add-results/data-exercise-name so
 // callers can patch just this list's innerHTML (e.g. on search input)
@@ -10629,7 +10654,7 @@ function blockDayCardHtml(day, index, isExpanded) {
         <button class="btn btn-sm btn-ghost" data-block-add-cancel="${index}">Cancel</button>
       </div>
       <input class="input" placeholder="Search exercises…" value="${esc(blockPickerSearch)}" data-block-add-search="${index}" style="margin-top:0.4rem;">
-      <div data-block-add-results="${index}" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;margin-top:0.4rem;">${blockPickerResultsHtml(state.exercises.filter((e) => !day.exercises.some((d) => d.name === e.name) && (!blockPickerSearch.trim() || e.name.toLowerCase().includes(blockPickerSearch.trim().toLowerCase()))).slice(0, 30))}</div>
+      <div data-block-add-results="${index}" style="max-height:220px;overflow-y:auto;border:1px solid var(--border);border-radius:8px;margin-top:0.4rem;">${blockPickerResultsHtml(blockAddExerciseCandidates(day, blockPickerSearch).slice(0, 30))}</div>
     </div>` : `<button class="btn btn-sm btn-ghost" data-block-day-add="${index}" style="margin-top:0.6rem;">+ Add Exercise</button>`}
     </div>
   </div>`;
@@ -10727,8 +10752,7 @@ function wireBlockBuilderEditEvents(panel) {
     blockPickerSearch = input.value;
     const dayIdx = Number(input.dataset.blockAddSearch);
     const day = blockBuilderPreview.blockDays[dayIdx];
-    const q = blockPickerSearch.trim().toLowerCase();
-    const candidates = state.exercises.filter((e) => !day.exercises.some((d) => d.name === e.name) && (!q || e.name.toLowerCase().includes(q))).slice(0, 30);
+    const candidates = blockAddExerciseCandidates(day, blockPickerSearch).slice(0, 30);
     const results = panel.querySelector(`[data-block-add-results="${dayIdx}"]`);
     if (results) results.innerHTML = blockPickerResultsHtml(candidates);
   }));
@@ -10736,7 +10760,7 @@ function wireBlockBuilderEditEvents(panel) {
     const row = e.target.closest('[data-exercise-name]');
     if (!row) return;
     const dayIdx = Number(container.dataset.blockAddResults);
-    const newEx = state.exercises.find((x) => x.name === row.dataset.exerciseName);
+    const newEx = [...state.exercises, ...customExerciseOptions()].find((x) => x.name === row.dataset.exerciseName);
     if (!newEx) return;
     const block = blockBuilderPreview;
     const day = block.blockDays[dayIdx];
