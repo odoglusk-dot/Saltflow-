@@ -9522,8 +9522,20 @@ const CUE_CARD_GAP_DAYS = 30;
 async function addLiftFromForm() {
   const exercise = liftForm.exercise.trim();
   const repsPerSet = liftForm.repsPerSet.map((r) => Number(r) || 0);
-  if (!exercise || !liftForm.weight || repsPerSet.length === 0) return;
-  if (liftForm.isSuperset && !liftForm.supersetGroup.trim()) return;
+  // These used to fail silently — Add lift did nothing, with no error and
+  // nothing saved, so a custom exercise typed here (but missing a weight,
+  // say) looked logged to the user but was never actually written to the
+  // lifts table, and could never show up in a later search for it.
+  if (!exercise || !liftForm.weight || repsPerSet.length === 0) {
+    liftFormError = !exercise ? 'Enter an exercise name.' : !liftForm.weight ? 'Enter a weight.' : 'Enter at least one set.';
+    renderLiftsTab();
+    return;
+  }
+  if (liftForm.isSuperset && !liftForm.supersetGroup.trim()) {
+    liftFormError = 'Enter a superset group name, or turn off superset.';
+    renderLiftsTab();
+    return;
+  }
   const exerciseDef = exerciseDefFor(exercise);
   // Item 3 of the personalization batch: category is inferred automatically
   // from the exercise library — no manual Push/Pull/Other select anymore.
