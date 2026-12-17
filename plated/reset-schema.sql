@@ -695,6 +695,17 @@ create table lifts (
   -- by default, meaning "use the library lookup," same as before this
   -- column existed. See supabase-schema-phase32-multi-muscle-tagging.sql.
   muscle_map_keys text[] not null default '{}',
+  -- Parallel to reps_per_set (same length/index alignment) — lets one row
+  -- represent a pyramid/drop set with a different weight on each set
+  -- instead of assuming the same weight throughout. Nullable with no
+  -- default, so every row that doesn't set it (everything before this
+  -- column existed, and any insert that skips it) keeps meaning exactly
+  -- what it always meant: `weight` above is still this row's single
+  -- working weight, read as such everywhere else in the app (PR
+  -- tracking, e1RM, volume, charts, weekly hard sets, muscle map,
+  -- monthly recaps) — none of that changes. See
+  -- supabase-schema-phase40-per-set-weight.sql.
+  weight_per_set numeric[],
   created_at timestamptz not null default now()
 );
 

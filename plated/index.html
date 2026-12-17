@@ -7694,6 +7694,30 @@ function repsDisplay(l) {
   return `${l.reps} reps × ${l.sets} sets`;
 }
 
+// The precise per-set weight for a lift row, parallel to reps_per_set.
+// Falls back to repeating the single `weight` column when weight_per_set
+// isn't set — every row before that column existed, and any insert that
+// skips it — which is exact, not approximate: `weight` already meant
+// "this row's working weight," uniform across every set.
+function weightPerSetArray(l) {
+  const n = (l.reps_per_set && l.reps_per_set.length) || l.sets || 1;
+  if (l.weight_per_set && l.weight_per_set.length === n) return l.weight_per_set;
+  return new Array(n).fill(l.weight);
+}
+
+// Single display helper used everywhere a lift row shows its weight
+// alongside repsDisplay() above, so a pyramid/drop set (saved with
+// diverging per-set weights via the edit flow) reads as "135/155/175 lb"
+// rather than one misleading number — and every other reader of `weight`
+// (PR tracking, e1RM, charts, volume, muscle map, recaps) is unaffected,
+// since none of them call this.
+function weightDisplay(l) {
+  const perSet = weightPerSetArray(l);
+  const uniform = perSet.every((w) => w === perSet[0]);
+  if (uniform) return `${toDisplayWeight(l.weight).value}${weightUnitLabel()}`;
+  return `${perSet.map((w) => toDisplayWeight(w).value).join('/')} ${weightUnitLabel()}`;
+}
+
 // flags true if the best e1RM in the last 3 sessions hasn't beaten the
 // best e1RM before that
 function detectPlateau(history) {
@@ -7935,7 +7959,7 @@ let goalCardError = '';
 let goalCardSaving = false;
 
 let liftHistoryEditingId = null;
-let liftHistoryEditForm = null; // { weight, date, repsPerSet }
+let liftHistoryEditForm = null; // { date, weightPerSet, repsPerSet } — weightPerSet/repsPerSet are parallel, one entry per set
 let liftHistoryError = '';
 let liftHistorySaving = false;
 let liftHistoryConfirmDeleteId = null;
@@ -8129,21 +8153,27 @@ function liftHistoryRowHtml(lift, isLast) {
     return `<div class="log-row" style="cursor:pointer;${isLast ? 'border-bottom:none;' : ''}" data-lift-edit="${lift.id}">
       <span class="muted">${fmtLiftDate(lift.date)}</span>
       <div class="btn-group">
-        <span class="mono">${toDisplayWeight(lift.weight).value}${weightUnitLabel()} · ${repsDisplay(lift)}</span>
+        <span class="mono">${weightDisplay(lift)} · ${repsDisplay(lift)}</span>
         <button class="btn btn-sm btn-ghost">Edit</button>
       </div>
     </div>`;
   }
   const f = liftHistoryEditForm;
+  // Each set is its own weight + reps + remove row — not one shared
+  // weight for the whole entry — so a pyramid/drop set (different weight
+  // each set) is editable set-by-set, not just as one aggregate blob.
   return `<div style="padding:0.75rem;${isLast ? '' : 'border-bottom:1px solid var(--border);'}display:flex;flex-direction:column;gap:0.5rem;">
-    <div class="row">
-      <input class="input mono" type="number" id="lhe_weight" value="${esc(f.weight)}" placeholder="Weight (${weightUnitLabel()})">
-      <input class="input" type="date" id="lhe_date" value="${f.date}">
+    <div class="field" style="margin-bottom:0;"><label>Date</label><input class="input" type="date" id="lhe_date" value="${f.date}"></div>
+    <div style="display:flex;flex-direction:column;gap:0.4rem;" id="lhe_setsRows">
+      ${f.weightPerSet.map((w, i) => `
+      <div style="display:flex;align-items:center;gap:0.4rem;">
+        <span class="muted small" style="width:2.8rem;flex:none;">Set ${i + 1}</span>
+        <input class="input mono" type="number" data-lhe-weight-idx="${i}" value="${esc(w)}" placeholder="${weightUnitLabel()}" style="width:72px;flex:none;">
+        <input class="input mono" type="number" data-lhe-rep-idx="${i}" value="${esc(f.repsPerSet[i])}" placeholder="reps" style="width:56px;text-align:center;flex:none;">
+        <button class="btn btn-sm btn-ghost" data-lhe-remove-set="${i}" aria-label="Remove set ${i + 1}" style="margin-left:auto;flex:none;" ${f.weightPerSet.length <= 1 ? 'disabled' : ''}>✕</button>
+      </div>`).join('')}
     </div>
-    <div class="field" style="margin-bottom:0;"><label>Sets</label><input class="input mono" type="number" id="lhe_sets" value="${f.repsPerSet.length}" style="width:70px;"></div>
-    <div class="reps-per-set-row" id="lhe_repsRow">
-      ${f.repsPerSet.map((r, i) => `<input class="input mono" type="number" data-lhe-rep-idx="${i}" value="${esc(r)}" style="width:42px;text-align:center;">`).join('')}
-    </div>
+    <button class="btn btn-sm btn-ghost" id="lhe_addSet" style="align-self:flex-start;">+ Add set</button>
     ${liftHistoryError ? `<div class="muted small" style="color:var(--danger);">${esc(liftHistoryError)}</div>` : ''}
     <div class="row" style="align-items:center;">
       <button class="btn btn-sm btn-primary" id="lhe_save" ${liftHistorySaving ? 'disabled' : ''}>${liftHistorySaving ? 'Saving…' : 'Save'}</button>
@@ -9068,7 +9098,11 @@ function wireTodaysLiftEditEvents(panel) {
     if (!lift) return;
     const repsPerSet = lift.reps_per_set && lift.reps_per_set.length ? lift.reps_per_set : [lift.reps];
     liftHistoryEditingId = lift.id;
-    liftHistoryEditForm = { weight: String(toDisplayWeight(lift.weight).value), date: lift.date, repsPerSet: repsPerSet.map(String) };
+    liftHistoryEditForm = {
+      date: lift.date,
+      weightPerSet: weightPerSetArray(lift).map((w) => String(toDisplayWeight(w).value)),
+      repsPerSet: repsPerSet.map(String),
+    };
     liftHistoryError = '';
     liftHistoryConfirmDeleteId = null;
     renderLiftsTab();
@@ -9076,34 +9110,47 @@ function wireTodaysLiftEditEvents(panel) {
 
   const cancelBtn = $('#lhe_cancel', panel);
   if (cancelBtn) cancelBtn.addEventListener('click', () => { liftHistoryEditingId = null; renderLiftsTab(); });
-  const weightInput = $('#lhe_weight', panel);
-  if (weightInput) weightInput.addEventListener('input', (e) => { liftHistoryEditForm.weight = e.target.value; });
   const dateInput = $('#lhe_date', panel);
   if (dateInput) dateInput.addEventListener('change', (e) => { liftHistoryEditForm.date = e.target.value; });
-  const setsInput = $('#lhe_sets', panel);
-  if (setsInput) setsInput.addEventListener('change', (e) => {
-    const count = Math.max(1, Math.min(20, Number(e.target.value) || 1));
-    const arr = liftHistoryEditForm.repsPerSet;
-    const fillVal = arr.length ? arr[arr.length - 1] : '5';
-    while (arr.length < count) arr.push(fillVal);
-    arr.length = count;
-    renderLiftsTab();
-  });
+  $$('[data-lhe-weight-idx]', panel).forEach((inp) => inp.addEventListener('input', (e) => {
+    liftHistoryEditForm.weightPerSet[Number(e.target.dataset.lheWeightIdx)] = e.target.value;
+  }));
   $$('[data-lhe-rep-idx]', panel).forEach((inp) => inp.addEventListener('input', (e) => {
     liftHistoryEditForm.repsPerSet[Number(e.target.dataset.lheRepIdx)] = e.target.value;
+  }));
+  const addSetBtn = $('#lhe_addSet', panel);
+  if (addSetBtn) addSetBtn.addEventListener('click', () => {
+    const w = liftHistoryEditForm.weightPerSet, r = liftHistoryEditForm.repsPerSet;
+    w.push(w[w.length - 1] || '');
+    r.push(r[r.length - 1] || '');
+    renderLiftsTab();
+  });
+  $$('[data-lhe-remove-set]', panel).forEach((btn) => btn.addEventListener('click', () => {
+    if (liftHistoryEditForm.weightPerSet.length <= 1) return;
+    const idx = Number(btn.dataset.lheRemoveSet);
+    liftHistoryEditForm.weightPerSet.splice(idx, 1);
+    liftHistoryEditForm.repsPerSet.splice(idx, 1);
+    renderLiftsTab();
   }));
 
   const saveBtn = $('#lhe_save', panel);
   if (saveBtn) saveBtn.addEventListener('click', async () => {
+    const weightPerSet = liftHistoryEditForm.weightPerSet.map((w) => fromDisplayWeight(w));
     const repsPerSet = liftHistoryEditForm.repsPerSet.map((r) => Number(r) || 0);
-    if (!liftHistoryEditForm.weight || repsPerSet.length === 0) return;
+    if (!weightPerSet.length || weightPerSet.some((w) => !w) || repsPerSet.some((r) => !r)) {
+      liftHistoryError = 'Enter a weight and reps for every set.';
+      renderLiftsTab();
+      return;
+    }
     const reps = Math.round(avgReps(repsPerSet) * 10) / 10;
+    const weight = Math.max(...weightPerSet);
+    const uniform = weightPerSet.every((w) => w === weightPerSet[0]);
     liftHistorySaving = true;
     liftHistoryError = '';
     renderLiftsTab();
     const { error } = await supabase.from('lifts').update({
-      weight: fromDisplayWeight(liftHistoryEditForm.weight), sets: repsPerSet.length,
-      reps_per_set: repsPerSet, reps, date: liftHistoryEditForm.date,
+      weight, sets: repsPerSet.length, reps_per_set: repsPerSet, reps, date: liftHistoryEditForm.date,
+      weight_per_set: uniform ? null : weightPerSet,
     }).eq('id', liftHistoryEditingId);
     liftHistorySaving = false;
     if (error) { liftHistoryError = error.message || 'Failed to save.'; renderLiftsTab(); return; }
@@ -9661,7 +9708,11 @@ function wireLiftDetailEvents(panel, exercise, history, goal) {
     const lift = history.find((l) => l.id === btn.dataset.liftEdit);
     const repsPerSet = lift.reps_per_set && lift.reps_per_set.length ? lift.reps_per_set : [lift.reps];
     liftHistoryEditingId = lift.id;
-    liftHistoryEditForm = { weight: String(toDisplayWeight(lift.weight).value), date: lift.date, repsPerSet: repsPerSet.map(String) };
+    liftHistoryEditForm = {
+      date: lift.date,
+      weightPerSet: weightPerSetArray(lift).map((w) => String(toDisplayWeight(w).value)),
+      repsPerSet: repsPerSet.map(String),
+    };
     liftHistoryError = '';
     liftHistoryConfirmDeleteId = null;
     renderLiftsTab();
@@ -9669,34 +9720,47 @@ function wireLiftDetailEvents(panel, exercise, history, goal) {
 
   const cancelBtn = $('#lhe_cancel');
   if (cancelBtn) cancelBtn.addEventListener('click', () => { liftHistoryEditingId = null; renderLiftsTab(); });
-  const weightInput = $('#lhe_weight');
-  if (weightInput) weightInput.addEventListener('input', (e) => { liftHistoryEditForm.weight = e.target.value; });
   const dateInput = $('#lhe_date');
   if (dateInput) dateInput.addEventListener('change', (e) => { liftHistoryEditForm.date = e.target.value; });
-  const setsInput = $('#lhe_sets');
-  if (setsInput) setsInput.addEventListener('change', (e) => {
-    const count = Math.max(1, Math.min(20, Number(e.target.value) || 1));
-    const arr = liftHistoryEditForm.repsPerSet;
-    const fillVal = arr.length ? arr[arr.length - 1] : '5';
-    while (arr.length < count) arr.push(fillVal);
-    arr.length = count;
-    renderLiftsTab();
-  });
+  $$('[data-lhe-weight-idx]', panel).forEach((inp) => inp.addEventListener('input', (e) => {
+    liftHistoryEditForm.weightPerSet[Number(e.target.dataset.lheWeightIdx)] = e.target.value;
+  }));
   $$('[data-lhe-rep-idx]', panel).forEach((inp) => inp.addEventListener('input', (e) => {
     liftHistoryEditForm.repsPerSet[Number(e.target.dataset.lheRepIdx)] = e.target.value;
+  }));
+  const addSetBtn = $('#lhe_addSet');
+  if (addSetBtn) addSetBtn.addEventListener('click', () => {
+    const w = liftHistoryEditForm.weightPerSet, r = liftHistoryEditForm.repsPerSet;
+    w.push(w[w.length - 1] || '');
+    r.push(r[r.length - 1] || '');
+    renderLiftsTab();
+  });
+  $$('[data-lhe-remove-set]', panel).forEach((btn) => btn.addEventListener('click', () => {
+    if (liftHistoryEditForm.weightPerSet.length <= 1) return;
+    const idx = Number(btn.dataset.lheRemoveSet);
+    liftHistoryEditForm.weightPerSet.splice(idx, 1);
+    liftHistoryEditForm.repsPerSet.splice(idx, 1);
+    renderLiftsTab();
   }));
 
   const saveBtn = $('#lhe_save');
   if (saveBtn) saveBtn.addEventListener('click', async () => {
+    const weightPerSet = liftHistoryEditForm.weightPerSet.map((w) => fromDisplayWeight(w));
     const repsPerSet = liftHistoryEditForm.repsPerSet.map((r) => Number(r) || 0);
-    if (!liftHistoryEditForm.weight || repsPerSet.length === 0) return;
+    if (!weightPerSet.length || weightPerSet.some((w) => !w) || repsPerSet.some((r) => !r)) {
+      liftHistoryError = 'Enter a weight and reps for every set.';
+      renderLiftsTab();
+      return;
+    }
     const reps = Math.round(avgReps(repsPerSet) * 10) / 10;
+    const weight = Math.max(...weightPerSet);
+    const uniform = weightPerSet.every((w) => w === weightPerSet[0]);
     liftHistorySaving = true;
     liftHistoryError = '';
     renderLiftsTab();
     const { error } = await supabase.from('lifts').update({
-      weight: fromDisplayWeight(liftHistoryEditForm.weight), sets: repsPerSet.length,
-      reps_per_set: repsPerSet, reps, date: liftHistoryEditForm.date,
+      weight, sets: repsPerSet.length, reps_per_set: repsPerSet, reps, date: liftHistoryEditForm.date,
+      weight_per_set: uniform ? null : weightPerSet,
     }).eq('id', liftHistoryEditingId);
     liftHistorySaving = false;
     if (error) { liftHistoryError = error.message || 'Failed to save.'; renderLiftsTab(); return; }
